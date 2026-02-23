@@ -29,6 +29,53 @@ from scrapling.core._types import (
 )
 
 
+import ipaddress
+import socket
+from urllib.parse import urlparse
+
+
+# SSRF protection: block requests to private/internal networks from MCP server
+_SSRF_BLOCKED_NETWORKS = [
+    ipaddress.ip_network("127.0.0.0/8"),       # Loopback
+    ipaddress.ip_network("10.0.0.0/8"),         # Private
+    ipaddress.ip_network("172.16.0.0/12"),      # Private
+    ipaddress.ip_network("192.168.0.0/16"),     # Private
+    ipaddress.ip_network("169.254.0.0/16"),     # Link-local / cloud metadata
+    ipaddress.ip_network("::1/128"),            # IPv6 loopback
+    ipaddress.ip_network("fc00::/7"),           # IPv6 private
+    ipaddress.ip_network("fe80::/10"),          # IPv6 link-local
+]
+
+
+def _validate_url_ssrf(url: str) -> None:
+    """Validate URL to prevent SSRF attacks to internal networks.
+
+    Raises ValueError if the URL resolves to a private/internal IP.
+    """
+    parsed = urlparse(url)
+    hostname = parsed.hostname
+    if not hostname:
+        raise ValueError(f"Invalid URL: {url}")
+
+    # Block common dangerous schemes
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(f"Unsupported scheme: {parsed.scheme}")
+
+    try:
+        # Resolve hostname to IP and check against blocked networks
+        for info in socket.getaddrinfo(hostname, None):
+            addr = info[4][0]
+            ip = ipaddress.ip_address(addr)
+            for network in _SSRF_BLOCKED_NETWORKS:
+                if ip in network:
+                    raise ValueError(
+                        f"URL resolves to blocked internal address ({addr}). "
+                        f"SSRF protection: requests to private networks are not allowed."
+                    )
+    except socket.gaierror:
+        raise ValueError(f"Could not resolve hostname: {hostname}")
+
+
 class ResponseModel(BaseModel):
     """Request's response information structure."""
 
@@ -93,6 +140,7 @@ class ScraplingMCPServer:
         :param http3: Whether to use HTTP3. Defaults to False. It might be problematic if used it with `impersonate`.
         :param stealthy_headers: If enabled (default), it creates and adds real browser headers. It also sets the referer header as if this request came from a Google search of URL's domain.
         """
+        _validate_url_ssrf(url)
         page = Fetcher.get(
             url,
             auth=auth,
@@ -171,6 +219,8 @@ class ScraplingMCPServer:
         :param http3: Whether to use HTTP3. Defaults to False. It might be problematic if used it with `impersonate`.
         :param stealthy_headers: If enabled (default), it creates and adds real browser headers. It also sets the referer header as if this request came from a Google search of URL's domain.
         """
+        for _url in urls:
+            _validate_url_ssrf(_url)
         async with FetcherSession() as session:
             tasks: List[Any] = [
                 session.get(
@@ -260,6 +310,7 @@ class ScraplingMCPServer:
         :param extra_headers: A dictionary of extra headers to add to the request. _The referer set by the `google_search` argument takes priority over the referer set here if used together._
         :param proxy: The proxy to be used with requests, it can be a string or a dictionary with the keys 'server', 'username', and 'password' only.
         """
+        _validate_url_ssrf(url)
         page = await DynamicFetcher.async_fetch(
             url,
             wait=wait,
@@ -342,6 +393,8 @@ class ScraplingMCPServer:
         :param extra_headers: A dictionary of extra headers to add to the request. _The referer set by the `google_search` argument takes priority over the referer set here if used together._
         :param proxy: The proxy to be used with requests, it can be a string or a dictionary with the keys 'server', 'username', and 'password' only.
         """
+        for _url in urls:
+            _validate_url_ssrf(_url)
         async with AsyncDynamicSession(
             wait=wait,
             proxy=proxy,
@@ -439,6 +492,7 @@ class ScraplingMCPServer:
         :param proxy: The proxy to be used with requests, it can be a string or a dictionary with the keys 'server', 'username', and 'password' only.
         :param additional_args: Additional arguments to be passed to Playwright's context as additional settings, and it takes higher priority than Scrapling's settings.
         """
+        _validate_url_ssrf(url)
         page = await StealthyFetcher.async_fetch(
             url,
             wait=wait,
@@ -536,6 +590,8 @@ class ScraplingMCPServer:
         :param proxy: The proxy to be used with requests, it can be a string or a dictionary with the keys 'server', 'username', and 'password' only.
         :param additional_args: Additional arguments to be passed to Playwright's context as additional settings, and it takes higher priority than Scrapling's settings.
         """
+        for _url in urls:
+            _validate_url_ssrf(_url)
         async with AsyncStealthySession(
             wait=wait,
             proxy=proxy,
